@@ -42,7 +42,7 @@ func TestTheWaitTurnsTheRunLoop(t *testing.T) {
 		return nil
 	}
 
-	mode, err := waitForDisplay(42)
+	mode, err := waitForDisplay(42, 1920, 1200)
 	if err != nil {
 		t.Fatalf("waitForDisplay: %v", err)
 	}
@@ -64,7 +64,35 @@ func TestTheWaitReportsWhatTheListRefuses(t *testing.T) {
 	want := errors.New("the display list is unreadable")
 	listDisplays = func() ([]DisplayInfo, error) { return nil, want }
 
-	if _, err := waitForDisplay(42); !errors.Is(err, want) {
+	if _, err := waitForDisplay(42, 1920, 1200); !errors.Is(err, want) {
 		t.Errorf("waitForDisplay = %v, want the list's own error", err)
+	}
+}
+
+// TestTheWaitSkipsTransientPlaceholder guards against Intel macOS 13 reporting
+// a 1x1 mode while the WindowServer is still bringing a CGVirtualDisplay up.
+func TestTheWaitSkipsTransientPlaceholder(t *testing.T) {
+	list, pump := listDisplays, pumpRunLoop
+	t.Cleanup(func() { listDisplays, pumpRunLoop = list, pump })
+	pumpRunLoop = func(float64) error { return nil }
+
+	turns := 0
+	listDisplays = func() ([]DisplayInfo, error) {
+		turns++
+		if turns < 3 {
+			return []DisplayInfo{{ID: 42, Mode: ActiveMode{PixelsWide: 1, PixelsHigh: 1}}}, nil
+		}
+		return []DisplayInfo{{ID: 42, Mode: ActiveMode{PixelsWide: 2560, PixelsHigh: 1080}}}, nil
+	}
+
+	mode, err := waitForDisplay(42, 2560, 1080)
+	if err != nil {
+		t.Fatalf("waitForDisplay: %v", err)
+	}
+	if mode.PixelsWide != 2560 || mode.PixelsHigh != 1080 {
+		t.Errorf("mode = %v, want 2560x1080", mode)
+	}
+	if turns != 3 {
+		t.Errorf("turns = %d, want 3", turns)
 	}
 }
