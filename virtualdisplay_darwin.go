@@ -190,7 +190,7 @@ func openDisplayDarwin(r resolved) (openResult, error) {
 	// settings, not once the display is configured: for the first few tens of
 	// milliseconds CGDisplayCopyDisplayMode reports nothing for it. So wait for
 	// the mode to become readable rather than treating that gap as a failure.
-	active, err := waitForDisplay(res.ID)
+	active, err := waitForDisplay(res.ID, int(r.Width), int(r.Height))
 	if err != nil {
 		closeDisplayDarwin(res.Handle)
 		return openResult{}, err
@@ -241,8 +241,9 @@ const (
 // Pumping does NOT replace the sleep. A run loop with nothing attached returns
 // at once -- 54µs for a 50ms pump, measured in go-macos/objc -- so pumping
 // alone would spin.
-func waitForDisplay(id uint32) (ActiveMode, error) {
+func waitForDisplay(id uint32, wantW, wantH int) (ActiveMode, error) {
 	deadline := time.Now().Add(modeReadyTimeout)
+	var last ActiveMode
 	for {
 		// Through the seam, like every other read of the display list: this
 		// one used to call the platform function directly, which is why the
@@ -252,11 +253,21 @@ func waitForDisplay(id uint32) (ActiveMode, error) {
 			return ActiveMode{}, err
 		}
 		for _, d := range active {
-			if d.ID == id && d.Mode.PixelsWide > 0 {
+			if d.ID != id || d.Mode.PixelsWide <= 0 {
+				continue
+			}
+			last = d.Mode
+			// On Intel macOS 13 (Ventura), a freshly created CGVirtualDisplay
+			// briefly reports a 1x1 placeholder mode for ~1-2s before switching
+			// to the requested mode. Keep waiting until it matches or times out.
+			if wantW <= 0 || wantH <= 0 || (d.Mode.PixelsWide == wantW && d.Mode.PixelsHigh == wantH) {
 				return d.Mode, nil
 			}
 		}
 		if time.Now().After(deadline) {
+			if last.PixelsWide > 0 {
+				return last, nil
+			}
 			return ActiveMode{}, fmt.Errorf("%w: display %d never became active within %s",
 				ErrCreateFailed, id, modeReadyTimeout)
 		}
